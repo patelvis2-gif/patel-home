@@ -10,9 +10,12 @@
  */
 
 const FILE_NAME = 'patel-home-data.enc.json';
+const CAL_ID = 'patelvis2@gmail.com';   // the V/Angela calendar the board pulls events from
+const CAL_DAYS = 200;
 const MAX_BYTES = 2000000;
 
 function doGet(e) {
+  if (e && e.parameter && e.parameter.action === 'cal') return cal_(e.parameter.token);
   const props = PropertiesService.getScriptProperties();
   const file = getFile_(false);
   return json_({
@@ -50,6 +53,25 @@ function doPost(e) {
     lock.releaseLock();
   }
 }
+
+/** Upcoming calendar events for the board. Only answers callers that hold the board's write token. */
+function cal_(token) {
+  const saved = PropertiesService.getScriptProperties().getProperty('token');
+  if (!saved || token !== saved) return json_({ ok: false, error: 'not allowed' });
+  const cal = CalendarApp.getCalendarById(CAL_ID) || CalendarApp.getDefaultCalendar();
+  const now = new Date(), start = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+  const end = new Date(start.getTime() + CAL_DAYS * 864e5);
+  const f = (d, p) => Utilities.formatDate(d, 'America/New_York', p);
+  const events = cal.getEvents(start, end).map(x => ({
+    title: x.getTitle(), allDay: x.isAllDayEvent(),
+    start: f(x.getStartTime(), "yyyy-MM-dd'T'HH:mm"), end: f(x.getEndTime(), "yyyy-MM-dd'T'HH:mm"),
+    location: x.getLocation() || '', desc: (x.getDescription() || '').slice(0, 200)
+  }));
+  return json_({ ok: true, events: events });
+}
+
+/** Run once from the editor to grant calendar access (then redeploy). */
+function authorizeCalendar() { CalendarApp.getCalendarById(CAL_ID) || CalendarApp.getDefaultCalendar(); }
 
 /** Run this once from the editor if you ever change the family passcode (it wipes the board). */
 function resetBoard() {

@@ -298,7 +298,7 @@ function normalize(o){
   const NEWC = {v:"#2e5b88", angela:"#a8573f", helper:"#5b8a6a"}, OLDC = ["#2f6fb5","#c2416b","#1f8a5b","#3b6e8f","#b5523b","#6b8f4e"];
   const people = (o.people?.length?o.people:d.people).map(p => ({...p, name: p.id==="helper" && p.name==="Assistant" ? "Amanda" : p.name, color: OLDC.includes(p.color) && NEWC[p.id] ? NEWC[p.id] : p.color}));
   return {people, kids:Array.isArray(o.kids)?o.kids:d.kids, items:o.items||[], trips:o.trips||[],
-    done:o.done||{}, recipes:o.recipes||[], grocery:o.grocery||[], notes:o.notes||"", comments:o.comments||[], log:o.log||[], usage:o.usage||seedUsage(o.items||[]), bfSeeded:!!o.bfSeeded, kidsMenu:Array.isArray(o.kidsMenu)?o.kidsMenu:["Pasta","Quesadillas","Japanese fried rice","Puri","Kichari"], kidsMeals:o.kidsMeals||{}, choresSeeded:!!o.choresSeeded, routine:o.routine||null, rtOver:o.rtOver||{}};
+    done:o.done||{}, recipes:o.recipes||[], grocery:o.grocery||[], notes:o.notes||"", comments:o.comments||[], log:o.log||[], usage:o.usage||seedUsage(o.items||[]), bfSeeded:!!o.bfSeeded, kidsMenu:Array.isArray(o.kidsMenu)?o.kidsMenu:["Pasta","Quesadillas","Japanese fried rice","Puri","Kichari"], kidsMeals:o.kidsMeals||{}, choresSeeded:!!o.choresSeeded, calSeen:o.calSeen||{}, calSeeded:!!o.calSeeded, routine:o.routine||null, rtOver:o.rtOver||{}};
 }
 async function remoteGet(){
   const r = await fetch(SYNC_URL+"?action=get&t="+Date.now(), {cache:"no-store"});
@@ -1126,7 +1126,7 @@ function toast(m, undo){
   t.classList.toggle("has-undo", !!undo); t.classList.add("show"); clearTimeout(toastT); toastT = setTimeout(()=>t.classList.remove("show"), undo ? 5000 : 1800); }
 let pollT;
 function startPolling(){ clearInterval(pollT); pollT = setInterval(refresh, 20000); }
-document.addEventListener("visibilitychange", () => { if(!document.hidden){ refresh(); } });
+document.addEventListener("visibilitychange", () => { if(!document.hidden){ refresh(); if(key) calSync(); } });
 
 Object.assign(window, {go, toggle, openItem, openTrip, openRecipe, openRecipeEdit, openNotes, openSettings, setMe, setSeg, setFilter, shiftWeek,
   readItem, saveItem, delItem, skipDay, toggleArr, closeSheet, readTrip, saveTrip, delTrip, favRecipe, planRecipe, recipeToGrocery, saveRecipe, delRecipe,
@@ -1153,7 +1153,59 @@ function seedChores(){
       s.items.push({id:uid(), ...c, time:"", kids:[], skip:[], by:me||"v", recipeId:"", until:""});
     s.choresSeeded = true; }, "");
 }
-async function seedAll(){ await seedBreakfast(); await seedRoutine(); await seedChores(); }
+async function seedAll(){ await seedBreakfast(); await seedRoutine(); await seedChores(); await calSync(); }
+
+/* ---------- pull new events from the V/Angela calendar (each phone checks at most every 3 hours) ---------- */
+const NAMES = {v:/\bV\b/, angela:/\bangela\b/i, helper:/\bamanda\b/i};
+function calItem(ev){
+  const t = ev.title.trim(), d = ev.start.slice(0,10), time = ev.allDay ? "" : ev.start.slice(11,16);
+  const endD = ev.allDay ? addDays(ev.end.slice(0,10),-1) : ev.end.slice(0,10);
+  const thru = endD > d ? "Through "+fmtShort(endD) : "";
+  if(/birthday/i.test(t)) return null;
+  let m = t.match(/^([A-G]) Day\s*[–-]\s*Arts\/PE/i);
+  if(m) return {kind:"kids", title:"Arts/PE day", kids:["Arya"], date:d, time:"", notes:"Charleston Day · "+m[1].toUpperCase()+" Day"};
+  if(/^[A-G] Day\b/i.test(t)) return null;
+  m = t.match(/^Reservation(?:\s+at|:)\s*(.+)$/i);
+  if(m) return {kind:"dinner", title:"Dinner out: "+m[1].trim(), date:d, time, notes:(ev.desc.match(/Party size:\s*\d+/i)||[""])[0], who:""};
+  const who = Object.keys(NAMES).filter(id => NAMES[id].test(t));
+  if(who.length && /\b(off|trip|travel|vacation|away|out of town|stay|staying)\b/i.test(t))
+    return {trip:true, title:t, start:d, end:endD, away:who, notes:""};
+  const kids = S.kids.filter(k => new RegExp("\\b"+k+"\\b","i").test(t));
+  const school = /(dismissal|no school|break|program|egg hunt|tea\b|party|picture day|field trip|conference|recital|performance|class|lesson|practice|game|camp|school)/i.test(t);
+  if(kids.length || school){
+    const title = kids.length ? t.replace(new RegExp("^("+kids.join("|")+")('s)?\\s+","i"),"").replace(/^./,c=>c.toUpperCase()) : t;
+    const isSchool = /(dismissal|no school|break|program|egg hunt|tea\b|party|picture day|field trip|conference|school)/i.test(t);
+    const sch = kids.length===1 && isSchool ? (kids[0]==="Arya" ? "Charleston Day" : kids[0]==="Amira" ? "O’Quinn" : "") : "";
+    return {kind:"kids", title, kids, date:d, time, notes:[sch, thru, ev.location].filter(Boolean).join(" · ")};
+  }
+  return null;
+}
+async function calSync(force){
+  if(!SYNC_URL || !key) return;
+  const last = Number(store.get("fh_calsync")||0); if(!force && Date.now()-last < 3*3600e3) return;
+  let j; try{ j = await fetch(SYNC_URL+"?action=cal&token="+encodeURIComponent(writeToken)+"&t="+Date.now(), {cache:"no-store"}).then(r=>r.json()); }catch(e){ return; }
+  if(!j || !j.ok || !Array.isArray(j.events)) return;
+  store.set("fh_calsync", String(Date.now()));
+  const evs = j.events.map(ev => ({ev, k:ev.title.trim().toLowerCase()+"|"+ev.start.slice(0,10)}));
+  const fresh = S.calSeeded ? evs.filter(x => !S.calSeen?.[x.k]) : [];
+  if(S.calSeeded && !fresh.length) return;
+  let added = [];
+  await change(s => {
+    s.calSeen = s.calSeen||{}; added = [];
+    const first = !s.calSeeded;
+    for(const {ev,k} of evs){
+      if(s.calSeen[k]) continue; s.calSeen[k] = todayISO();
+      if(first) continue;
+      const it = calItem(ev); if(!it) continue;
+      if(it.trip){ if(!s.trips.some(x=>x.title===it.title && x.start===it.start)){ s.trips.push({id:uid(), title:it.title, start:it.start, end:it.end, away:it.away, notes:""}); added.push(it.title); } continue; }
+      if(s.items.some(x=>x.kind===it.kind && x.title===it.title && x.date===it.date)) continue;
+      s.items.push({id:uid(), who:"", repeat:[], skip:[], by:"v", recipeId:"", until:"", every:1, kids:[], ...it}); added.push(it.title);
+    }
+    s.calSeeded = true;
+    const cut = addDays(todayISO(),-90); for(const [k2,v2] of Object.entries(s.calSeen)) if((k2.split("|")[1]||"") < cut) delete s.calSeen[k2];
+    if(added.length){ s.log = s.log||[]; s.log.push({id:uid(), at:new Date().toISOString(), by:me||"v", text:"added from the calendar: "+(added.length>3 ? added.length+" events" : added.join(", "))}); }
+  }, "");
+}
 function seedBreakfast(){
   if(S.bfSeeded || S.items.some(i=>i.kind==="breakfast")) return;
   const start = todayISO(), rot = [["Eggs",[0,3]],["Oatmeal",[1]],["Shakes",[2]],["Fruit bowl",[4]],["Cereal",[5]],["Pancakes",[6]]];
