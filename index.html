@@ -197,6 +197,10 @@ textarea.in-t{min-height:80px;resize:vertical;line-height:1.45}
    ========================================================= */
 const SYNC_URL = "https://script.google.com/macros/s/AKfycbxULnklKWSYLhFfhfcMq0hgta4ZkU9SVx7esbU5PZsuT0dgfeEuNLgQnPBPi-JMVLSH/exec";
 
+/* No passcode: everyone with the link opens the board. Data is still scrambled in storage with this built-in key. */
+const OPEN_CODE = "patel-home-family-board-v1";
+let loadErr = false;
+
 /* ---------- helpers ---------- */
 const store = (()=>{ const m = {}; let ls = null; try{ ls = window.localStorage; ls.setItem("_t","1"); ls.removeItem("_t"); }catch(e){ ls = null; }
   return { get:k=>{ try{ return ls ? ls.getItem(k) : (m[k] ?? null); }catch(e){ return m[k] ?? null; } },
@@ -389,7 +393,7 @@ function doneLine(it, day){
 /* ---------- render ---------- */
 function render(){
   const app = $("#app");
-  if(SYNC_URL && !key){ app.innerHTML = gateLock(); bindGate(); return; }
+  if(SYNC_URL && !key){ app.innerHTML = gateLoading(); return; }
   if(!me || !S.people.some(p=>p.id===me)){ app.innerHTML = gateWho(); return; }
   const views = {today:viewToday, week:viewWeek, meals:viewMeals, grocery:viewGrocery, lists:viewLists};
   const fab = {today:"openItem(null,{kind:'task'})", week:"openItem(null,{kind:'task'})",
@@ -715,6 +719,12 @@ function bindView(){
 
 /* ---------- gates ---------- */
 const logo = `<div class="logo">${ICON.today}</div>`;
+function gateLoading(){
+  return `<div class="gate"><div class="box">${logo}<h1>Patel Home</h1>${loadErr
+    ? `<p>Couldn't reach the board. Check your connection.</p><button class="btn pri" style="width:100%" onclick="retryOpen()">Try again</button>`
+    : `<p>Opening…</p>`}</div></div>`;
+}
+function retryOpen(){ loadErr = false; render(); unlock(OPEN_CODE, false); }
 function gateLock(){
   return `<div class="gate"><div class="box">${logo}<h1>Patel Home</h1><p>Enter the family passcode.</p>
     <form id="lockform"><input class="in-t" id="pass" type="password" autocomplete="current-password" placeholder="Family passcode" style="text-align:center;font-size:18px">
@@ -723,9 +733,8 @@ function gateLock(){
 function bindGate(){ const f = $("#lockform"); if(!f) return;
   f.onsubmit = async e => { e.preventDefault(); const p = $("#pass").value.trim(); if(!p) return; $("#err").textContent = "Opening…"; await unlock(p, true); }; }
 async function unlock(pass, interactive){
-  try{ const {k,tok} = await deriveKeys(pass); key = k; writeToken = tok; await load(); store.set("fh_pass", pass); startPolling(); render(); seedAll(); }
-  catch(e){ console.error(e); key = null; store.del("fh_pass"); render();
-    if(interactive) $("#err").textContent = e.name==="OperationError" ? "That passcode didn't work." : "Couldn't reach the board. Check your connection."; }
+  try{ const {k,tok} = await deriveKeys(pass); key = k; writeToken = tok; await load(); loadErr = false; startPolling(); render(); seedAll(); }
+  catch(e){ console.error(e); key = null; loadErr = true; render(); }
 }
 function gateWho(){
   return `<div class="gate"><div class="box">${logo}<h1>Who's using this phone?</h1><p>So check-offs show who did what.</p>
@@ -943,7 +952,7 @@ function openSettings(){
     <button class="btn sec" style="width:100%;margin-top:10px" onclick="openPicks()">Manage quick picks</button>
     <button class="btn sec" style="width:100%;margin-top:10px" onclick="openImport()">Import from Claude</button>
     <button class="btn sec" style="width:100%;margin-top:10px" onclick="openExport()">Copy everything (to move boards)</button>
-    ${SYNC_URL?`<button class="hint" style="display:block;margin:16px auto 0;font-weight:600" onclick="lockNow()">Lock this phone</button>`:`<div class="hint" style="margin-top:16px;text-align:center">Sync isn't set up yet, so changes stay on this phone.</div>`}`);
+    ${SYNC_URL?`<div class="hint" style="margin-top:16px;text-align:center">Anyone with the link can view and edit this board.</div>`:`<div class="hint" style="margin-top:16px;text-align:center">Sync isn't set up yet, so changes stay on this phone.</div>`}`);
 }
 function openPicks(){
   const kinds = [["task","Tasks"],["kids","Kids"],["dinner","Dinners"],["breakfast","Breakfast"]];
@@ -1121,7 +1130,7 @@ document.addEventListener("visibilitychange", () => { if(!document.hidden){ refr
 
 Object.assign(window, {go, toggle, openItem, openTrip, openRecipe, openRecipeEdit, openNotes, openSettings, setMe, setSeg, setFilter, shiftWeek,
   readItem, saveItem, delItem, skipDay, toggleArr, closeSheet, readTrip, saveTrip, delTrip, favRecipe, planRecipe, recipeToGrocery, saveRecipe, delRecipe,
-  gToggle, gClear, setKidsMeal, saveKidsOther, fillKidsWeek, openRoutine, openRtDay, saveRtDay, resetRtDay, rtWork, saveRoutine, openPicks, openExport, addPick, openFeed, addComment, openImport, doImport, openSuggest, swapSug, applySuggest, drawSuggest, saveNotes, saveSettings, lockNow, render,
+  gToggle, gClear, setKidsMeal, saveKidsOther, fillKidsWeek, openRoutine, openRtDay, saveRtDay, resetRtDay, rtWork, saveRoutine, openPicks, openExport, addPick, openFeed, addComment, openImport, doImport, openSuggest, swapSug, applySuggest, drawSuggest, saveNotes, saveSettings, lockNow, retryOpen, render,
   draft:undefined});
 Object.defineProperty(window, "draft", {get:()=>draft, set:v=>{draft=v;}, configurable:true});
 Object.defineProperty(window, "S", {get:()=>S, configurable:true});
@@ -1154,9 +1163,7 @@ function seedBreakfast(){
 }
 (async function init(){
   if(!SYNC_URL){ await load(); render(); await seedAll(); return; }
-  const saved = store.get("fh_pass");
-  if(saved){ $("#app").innerHTML = `<div class="gate"><div class="box">${logo}<h1>Opening…</h1></div></div>`; await unlock(saved, false); }
-  else render();
+  store.del("fh_pass"); render(); await unlock(OPEN_CODE, false);
 })();
 }
 </script>
